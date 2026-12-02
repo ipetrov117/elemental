@@ -1,0 +1,7 @@
+manifestURI: file://./suse-solution-manifest.yaml
+components:
+  kubernetes: {}
+  helm:
+    - chart: elemental-lifecycle-manager
+    - chart: rancher
+      valuesFile: rancher.yaml

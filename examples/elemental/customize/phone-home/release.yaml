@@ -1,0 +1,4 @@
+manifestURI: oci://registry.suse.de/home/ipetrov117/elemental-playground/containers/beta/uc/rke2/rke2-manifest:1.37
+components:
+  systemd:
+    - extension: phone-home

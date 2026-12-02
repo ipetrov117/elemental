@@ -1,0 +1,30 @@
+metadata:
+  name: "suse-solution"
+  version: "4.2.0"
+  creationDate: "2026-11-16"
+corePlatform:
+  image: "registry.suse.com/elemental/rke2/rke2-manifest:1.36"
+components:
+  helm:
+    charts:
+      - chart: "cert-manager"
+        version: "v1.21.3"
+        namespace: "cert-manager"
+        repository: "jetstack"
+        values:
+          crds:
+            enabled: true
+      - chart: "rancher"
+        version: "2.15.4"
+        namespace: "cattle-system"
+        repository: "rancher"
+        values:
+          replicas: 1
+        dependsOn:
+          - name: "cert-manager"
+            type: "helm"
+    repositories:
+      - name: "jetstack"
+        url: "https://charts.jetstack.io"
+      - name: "rancher"
+        url: "https://charts.rancher.com/server-charts/prime"
