@@ -1,0 +1,4 @@
+name: elemental-release
+
+dependsOn:
+  - name: elemental-lifecycle-manager

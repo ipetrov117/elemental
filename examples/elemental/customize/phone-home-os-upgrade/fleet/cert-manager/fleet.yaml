@@ -1,0 +1,12 @@
+name: cert-manager
+defaultNamespace: cert-manager
+helm:
+  repo: https://charts.jetstack.io
+  chart: cert-manager
+  version: v1.21.3
+  releaseName: cert-manager
+  timeoutSeconds: 300
+  waitForJobs: true
+  values:
+    crds:
+      enabled: true

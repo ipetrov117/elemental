@@ -1,0 +1,12 @@
+apiVersion: lifecycle.suse.com/v1alpha1
+kind: Release
+metadata:
+  name: example-release
+  namespace: elemental-system
+spec:
+  version: "1.37.2"
+  registry: "registry.suse.com/elemental/rke2/rke2-manifest"
+  disableUpgrade:
+    os: false
+    kubernetes: true
+    helm: true

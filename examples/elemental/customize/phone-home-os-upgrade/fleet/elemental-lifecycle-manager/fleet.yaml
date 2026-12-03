@@ -1,0 +1,31 @@
+name: elemental-lifecycle-manager
+defaultNamespace: elemental-system
+dependsOn:
+  - name: cert-manager
+  - name: elemental-lifecycle-manager-crds
+helm:
+  takeOwnership: true
+  repo: oci://registry.suse.de/home/ipetrov117/elemental-playground/charts/beta/uc/charts/elemental-lifecycle-manager
+  version: "0.3.0"
+  releaseName: elemental-lifecycle-manager
+  timeoutSeconds: 600
+  waitForJobs: true
+
+  values:
+    image:
+      repository: "registry.suse.de/home/ipetrov117/elemental-playground/containers/beta/uc/elemental-lifecycle-manager"
+      tag: "0.3.0"
+
+    extraVolumes:
+      - name: registry-ca
+        secret:
+          secretName: internal-suse-ca
+
+    extraVolumeMounts:
+      - name: registry-ca
+        mountPath: /etc/ssl/custom
+        readOnly: true
+
+    extraEnv:
+      - name: SSL_CERT_FILE
+        value: /etc/ssl/custom/ca.crt

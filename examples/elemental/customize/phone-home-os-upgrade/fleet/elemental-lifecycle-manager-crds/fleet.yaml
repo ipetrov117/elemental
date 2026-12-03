@@ -1,0 +1,9 @@
+name: elemental-lifecycle-manager-crds
+defaultNamespace: elemental-system
+helm:
+  takeOwnership: true
+  repo: oci://registry.suse.de/home/ipetrov117/elemental-playground/charts/beta/uc/charts/elemental-lifecycle-manager-crds
+  version: "0.3.0"
+  releaseName: elemental-lifecycle-manager-crds
+  timeoutSeconds: 600
+  waitForJobs: true
