@@ -164,7 +164,7 @@ var _ = Describe("Configuration", Label("configuration"), func() {
 		Expect(conf.Release.Components.SystemdExtensions[0].Name).To(Equal("bar"))
 		Expect(len(conf.Release.Components.HelmCharts)).To(Equal(4))
 		Expect(conf.Release.Components.HelmCharts[0].Name).To(Equal("foo"))
-		Expect(conf.Release.Components.HelmCharts[0].ValuesFile).To(Equal("foo.yaml"))
+		Expect(conf.Release.Components.HelmCharts[0].ValuesFile).To(Equal("/tmp/config-dir/kubernetes/helm/values/foo.yaml"))
 		Expect(conf.Release.Components.HelmCharts[0].Credentials.Username).To(Equal("release-user"))
 		Expect(conf.Release.Components.HelmCharts[0].Credentials.Password).To(Equal("release-pass"))
 		Expect(containsChart("metallb", conf.Release.Components.HelmCharts)).To(BeTrue())
@@ -176,6 +176,19 @@ var _ = Describe("Configuration", Label("configuration"), func() {
 			"version": "1.6.0",
 			"variant": "fcos",
 		}))
+	})
+
+	It("Resolves Helm values files under the values directory", func() {
+		clusterYAML := strings.Replace(kubernetesClusterYAML, `repositoryName: "foo-charts"`,
+			`repositoryName: "foo-charts"
+      valuesFile: "cluster-foo.yaml"`, 1)
+		Expect(fs.WriteFile(configDir.ClusterFilepath(), []byte(clusterYAML), vfs.FilePerm)).To(Succeed())
+
+		conf, err := Parse(fs, configDir)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(conf.Release.Components.HelmCharts[0].ValuesFile).To(Equal(filepath.Join(configDir.HelmValuesDir(), "foo.yaml")))
+		Expect(conf.Release.Components.HelmCharts[1].ValuesFile).To(BeEmpty(), "no values file")
+		Expect(conf.Kubernetes.Helm.Charts[0].ValuesFile).To(Equal(filepath.Join(configDir.HelmValuesDir(), "cluster-foo.yaml")))
 	})
 
 	It("Successfully parses relative release manifest URI", func() {
@@ -366,6 +379,29 @@ iso:
 		Expect(err).To(HaveOccurred())
 		// Parse will fail first on reading the file
 		Expect(err.Error()).To(ContainSubstring("reading config file"))
+	})
+
+	It("Parses without install.yaml, leaving the installation empty", func() {
+		Expect(fs.Remove(configDir.InstallFilepath())).To(Succeed())
+
+		conf, err := Parse(fs, configDir)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(conf.Installation).To(BeZero())
+	})
+
+	It("Validates install.yaml when present", func() {
+		Expect(fs.WriteFile(configDir.InstallFilepath(), []byte("bootloader: invalid\n"), vfs.FilePerm)).To(Succeed())
+
+		_, err := Parse(fs, configDir)
+		Expect(err).To(MatchError(ContainSubstring("Bootloader")))
+	})
+
+	It("Parses an install.yaml without any field, leaving the installation empty", func() {
+		Expect(fs.WriteFile(configDir.InstallFilepath(), []byte("{}\n"), vfs.FilePerm)).To(Succeed())
+
+		conf, err := Parse(fs, configDir)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(conf.Installation).To(BeZero())
 	})
 
 	It("Fails when Kubernetes is enabled but the lifecycle manager is missing", func() {

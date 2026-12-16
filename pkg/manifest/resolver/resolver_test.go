@@ -26,6 +26,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/opencontainers/go-digest"
 
 	"github.com/suse/elemental/v3/pkg/log"
 	"github.com/suse/elemental/v3/pkg/manifest/resolver"
@@ -85,6 +86,22 @@ var _ = Describe("Resolver", Label("release-manifest"), func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(resolvedManifest).ToNot(BeNil())
 		validateResolvedManifest(resolvedManifest, true)
+	})
+
+	It("computes the digest from the solution and core platform manifest data", func() {
+		sol, err := os.ReadFile(solManifestPath)
+		Expect(err).ToNot(HaveOccurred())
+		core, err := os.ReadFile(coreManifestPath)
+		Expect(err).ToNot(HaveOccurred())
+
+		resolved, err := res.Resolve(fmt.Sprintf("%s://%s", source.File, solManifestPath))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(resolved.Digest).To(Equal(digest.SHA512.FromBytes(append(sol, core...))))
+
+		coreOnly, err := res.Resolve(fmt.Sprintf("%s://%s", source.File, coreManifestPath))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(coreOnly.Digest).ToNot(Equal(resolved.Digest))
+		Expect(coreOnly.Digest).To(Equal(digest.SHA512.FromBytes(core)))
 	})
 
 	It("fails to convert to a manifest source", func() {

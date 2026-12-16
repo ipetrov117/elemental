@@ -147,25 +147,28 @@ func writeYAML(f vfs.FS, path string, v any) error {
 	return nil
 }
 
+func readYAML(f vfs.FS, path string, target any) error {
+	data, err := f.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("reading config file: %w", err)
+	}
+
+	if err = ParseAny(data, target); err != nil {
+		return fmt.Errorf("parsing config file %q: %w", path, err)
+	}
+
+	return nil
+}
+
 func Parse(f vfs.FS, configDir Dir) (conf *image.Configuration, err error) {
 	conf = &image.Configuration{}
 
-	data, err := f.ReadFile(configDir.InstallFilepath())
-	if err != nil {
-		return nil, fmt.Errorf("reading config file: %w", err)
+	if err = readYAML(f, configDir.InstallFilepath(), &conf.Installation); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
 
-	if err = ParseAny(data, &conf.Installation); err != nil {
-		return nil, fmt.Errorf("parsing config file %q: %w", configDir.InstallFilepath(), err)
-	}
-
-	data, err = f.ReadFile(configDir.ReleaseFilepath())
-	if err != nil {
-		return nil, fmt.Errorf("reading config file: %w", err)
-	}
-
-	if err = ParseAny(data, &conf.Release); err != nil {
-		return nil, fmt.Errorf("parsing config file %q: %w", configDir.ReleaseFilepath(), err)
+	if err = readYAML(f, configDir.ReleaseFilepath(), &conf.Release); err != nil {
+		return nil, err
 	}
 
 	if err = sanitizeManifestURI(&conf.Release, string(configDir)); err != nil {
@@ -184,13 +187,8 @@ func Parse(f vfs.FS, configDir Dir) (conf *image.Configuration, err error) {
 		return nil, fmt.Errorf("parsing custom directory: %w", err)
 	}
 
-	data, err = f.ReadFile(configDir.ButaneFilepath())
-	if err == nil {
-		if err = ParseAny(data, &conf.ButaneConfig); err != nil {
-			return nil, fmt.Errorf("parsing config file %q: %w", configDir.ButaneFilepath(), err)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("reading config file: %w", err)
+	if err = readYAML(f, configDir.ButaneFilepath(), &conf.ButaneConfig); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
 
 	if err = Validate(conf); err != nil {
@@ -221,13 +219,8 @@ func parseKubernetes(f vfs.FS, configDir Dir, k *kubernetes.Kubernetes, r *relea
 		EndpointCopierOperator = "endpoint-copier-operator"
 	)
 
-	data, err := f.ReadFile(configDir.ClusterFilepath())
-	if err == nil {
-		if err = ParseAny(data, k); err != nil {
-			return fmt.Errorf("parsing config file %q: %w", configDir.ClusterFilepath(), err)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("reading config file: %w", err)
+	if err := readYAML(f, configDir.ClusterFilepath(), k); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 
 	if k.Network.IsManagedInternally() {
@@ -277,7 +270,25 @@ func parseKubernetesDir(f vfs.FS, configDir Dir, k *kubernetes.Kubernetes, r *re
 		k.Config.RegistriesFilePath = registriesYamlPath
 	}
 
-	return parseKubernetes(f, configDir, k, r)
+	if err = parseKubernetes(f, configDir, k, r); err != nil {
+		return err
+	}
+
+	valuesDir := configDir.HelmValuesDir()
+	for i, chart := range r.Components.HelmCharts {
+		if chart.ValuesFile != "" {
+			r.Components.HelmCharts[i].ValuesFile = filepath.Join(valuesDir, chart.ValuesFile)
+		}
+	}
+	if k.Helm != nil {
+		for _, chart := range k.Helm.Charts {
+			if chart.ValuesFile != "" {
+				chart.ValuesFile = filepath.Join(valuesDir, chart.ValuesFile)
+			}
+		}
+	}
+
+	return nil
 }
 
 func parseNetworkDir(f vfs.FS, configDir Dir, n *image.Network) error {

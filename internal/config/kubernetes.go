@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 
+	base "github.com/coreos/butane/base/v0_6"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/suse/elemental/v3/internal/butane"
@@ -45,6 +46,10 @@ const (
 	k8sResourcesUnitName    = "k8s-resource-installer.service"
 	k8sConfigUnitName       = "k8s-config-installer.service"
 	k8sInstallSh            = "install.sh"
+
+	roleInit   = "init"
+	roleServer = kubernetes.NodeTypeServer
+	roleAgent  = kubernetes.NodeTypeAgent
 )
 
 var (
@@ -67,19 +72,33 @@ var (
 	k8sConfDeployScriptTpl string
 )
 
+// kubernetesCfg is the configuration that a node needs to enable Kubernetes.
+type kubernetesCfg struct {
+	files []base.File
+	units []base.Unit
+}
+
+// applyTo applies the Kubernetes configuration content to the target configuration.
+func (k kubernetesCfg) applyTo(c *butane.Config) {
+	c.Storage.Files = slices.Concat(c.Storage.Files, k.files)
+	c.Systemd.Units = slices.Concat(c.Systemd.Units, k.units)
+}
+
 func (m *Manager) configureKubernetes(
 	ctx context.Context,
 	conf *image.Configuration,
 	manifest *resolver.ResolvedManifest,
 	output Output,
-	butaneCfg *butane.Config,
-) (err error) {
+) (shared kubernetesCfg, roleSpecific map[string]kubernetesCfg, err error) {
 	if manifest == nil ||
 		manifest.CorePlatform == nil ||
 		manifest.CorePlatform.Components.Kubernetes == nil {
 		m.system.Logger().Error("Kubernetes is enabled, but not part of the release")
-		return fmt.Errorf("kubernetes release not found")
+		return kubernetesCfg{}, nil, fmt.Errorf("kubernetes release not found")
 	}
+
+	sharedCfg := &butane.Config{}
+	roleSpecificCfgs := map[string]*butane.Config{roleInit: {}, roleServer: {}, roleAgent: {}}
 
 	version, err := manifest.GetElementalVersion()
 	if err != nil {
@@ -91,9 +110,9 @@ func (m *Manager) configureKubernetes(
 	if conf.NeedsHelmChartsSetup() {
 		m.system.Logger().Info("Configuring Helm charts")
 
-		runtimeHelmCharts, err = m.helm.Configure(ctx, conf, manifest, butaneCfg)
+		runtimeHelmCharts, err = m.helm.Configure(ctx, conf, manifest, roleSpecificCfgs[roleInit])
 		if err != nil {
-			return fmt.Errorf("configuring helm charts: %w", err)
+			return kubernetesCfg{}, nil, fmt.Errorf("configuring helm charts: %w", err)
 		}
 	}
 
@@ -101,57 +120,65 @@ func (m *Manager) configureKubernetes(
 	if conf.NeedsManifestsSetup() {
 		m.system.Logger().Info("Configuring Kubernetes manifests")
 
-		runtimeManifestsDir, err = m.setupManifests(ctx, &conf.Kubernetes, output, butaneCfg)
+		runtimeManifestsDir, err = m.setupManifests(ctx, &conf.Kubernetes, output, roleSpecificCfgs[roleInit])
 		if err != nil {
-			return fmt.Errorf("configuring kubernetes manifests: %w", err)
+			return kubernetesCfg{}, nil, fmt.Errorf("configuring kubernetes manifests: %w", err)
 		}
 	}
 
 	if conf.Kubernetes.EmbeddedRegistry != nil && !m.airgap {
-		return fmt.Errorf("embeddedRegistry is configured but the --airgap flag is not present")
+		return kubernetesCfg{}, nil, fmt.Errorf("embeddedRegistry is configured but the --airgap flag is not present")
 	}
 
 	var mirrorHosts []string
 	if m.airgap {
 		m.system.Logger().Info("Configuring embedded registry")
 
-		mirrorHosts, err = m.configureEmbeddedRegistry(ctx, conf, manifest, output, butaneCfg)
+		mirrorHosts, err = m.configureEmbeddedRegistry(ctx, conf, manifest, output, sharedCfg)
 		if err != nil {
-			return fmt.Errorf("configuring embedded registry: %w", err)
+			return kubernetesCfg{}, nil, fmt.Errorf("configuring embedded registry: %w", err)
 		}
 	}
 
 	var initNode *kubernetes.Node
-	if len(conf.Kubernetes.Nodes) == 0 {
+	if len(conf.Kubernetes.Nodes) > 0 {
+		initNode, err = kubernetes.FindInitNode(conf.Kubernetes.Nodes)
+		if err != nil {
+			return kubernetesCfg{}, nil, fmt.Errorf("attempting to find init node: %w", err)
+		}
+	} else if m.mode == ModeEmbedded {
 		// Utilise the new runtime configuration approach to ensure that we specify a default
 		// 'initialiser server' setup if no nodes are defined. This ensures that both statically
 		// and runtime defined nodes will work with the same approach, without having to expose
 		// a static/runtime specific configuration flag to the user.
 		envContent := strings.Join([]string{"IS_INIT_NODE=true", "NODETYPE=server"}, "\n")
-		butaneCfg.AddFileInline(filepath.Join("/", image.RuntimeEnvPath()), &envContent, 0o644)
-	} else {
-		initNode, err = kubernetes.FindInitNode(conf.Kubernetes.Nodes)
-		if err != nil {
-			return fmt.Errorf("attempting to find init node: %w", err)
-		}
+		sharedCfg.AddFileInline(filepath.Join("/", image.RuntimeEnvPath()), &envContent, 0o644)
 	}
 
-	err = appendK8sResources(butaneCfg, runtimeManifestsDir, runtimeHelmCharts, initNode)
+	err = appendK8sResources(roleSpecificCfgs[roleInit], runtimeManifestsDir, runtimeHelmCharts, initNode)
 	if err != nil {
-		return err
+		return kubernetesCfg{}, nil, err
 	}
 
-	err = appendK8sConfigDeployScript(butaneCfg, conf.Kubernetes, initNode)
+	err = appendK8sConfigDeployScript(sharedCfg, conf.Kubernetes, initNode)
 	if err != nil {
-		return fmt.Errorf("generating kubernetes config deployment script: %w", err)
+		return kubernetesCfg{}, nil, fmt.Errorf("generating kubernetes config deployment script: %w", err)
 	}
 
-	err = appendRke2Configuration(m.system, butaneCfg, &conf.Kubernetes, mirrorHosts, version)
+	err = appendRke2Configuration(m.system, sharedCfg, roleSpecificCfgs, &conf.Kubernetes, mirrorHosts, version)
 	if err != nil {
-		return fmt.Errorf("generating RKE2 configuration: %w", err)
+		return kubernetesCfg{}, nil, fmt.Errorf("generating RKE2 configuration: %w", err)
 	}
 
-	return nil
+	k8sCfg := func(c *butane.Config) kubernetesCfg {
+		return kubernetesCfg{files: c.Storage.Files, units: c.Systemd.Units}
+	}
+
+	return k8sCfg(sharedCfg), map[string]kubernetesCfg{
+		roleInit:   k8sCfg(roleSpecificCfgs[roleInit]),
+		roleServer: k8sCfg(roleSpecificCfgs[roleServer]),
+		roleAgent:  k8sCfg(roleSpecificCfgs[roleAgent]),
+	}, nil
 }
 
 func appendK8sResources(butaneCfg *butane.Config, manifestsDir string, helmCharts []string, initNode *kubernetes.Node) error {
@@ -333,7 +360,7 @@ func kubernetesVIPManifest(k *kubernetes.Kubernetes) (string, error) {
 	return template.Parse("k8s-vip", k8sVIPManifestTpl, &vars)
 }
 
-func appendRke2Configuration(s *sys.System, butaneCfg *butane.Config, k *kubernetes.Kubernetes, mirrorHosts []string, manifestVersion semverutil.Version) error {
+func appendRke2Configuration(s *sys.System, sharedCfg *butane.Config, roleSpecificCfgs map[string]*butane.Config, k *kubernetes.Kubernetes, mirrorHosts []string, manifestVersion semverutil.Version) error {
 	configScript := filepath.Join("/", image.KubernetesPath(), k8sConfDeployScriptName)
 
 	c, err := kubernetes.NewCluster(s, k)
@@ -350,7 +377,7 @@ func appendRke2Configuration(s *sys.System, butaneCfg *butane.Config, k *kuberne
 		return fmt.Errorf("failed generating k8s config unit: %w", err)
 	}
 
-	butaneCfg.AddSystemdUnit(k8sConfigUnitName, k8sConfigUnit, true)
+	sharedCfg.AddSystemdUnit(k8sConfigUnitName, k8sConfigUnit, true)
 
 	k8sPath := filepath.Join("/", image.KubernetesPath())
 
@@ -359,7 +386,7 @@ func appendRke2Configuration(s *sys.System, butaneCfg *butane.Config, k *kuberne
 		return fmt.Errorf("failed marshaling server config: %w", err)
 	}
 
-	butaneCfg.AddFileInline(filepath.Join(k8sPath, "server.yaml"), new(string(joiningServerBytes)), 0o600)
+	roleSpecificCfgs[roleServer].AddFileInline(filepath.Join(k8sPath, "server.yaml"), new(string(joiningServerBytes)), 0o600)
 
 	if c.InitServerConfig != nil {
 		initServerBytes, err := marshalConfig(c.InitServerConfig)
@@ -367,7 +394,7 @@ func appendRke2Configuration(s *sys.System, butaneCfg *butane.Config, k *kuberne
 			return fmt.Errorf("failed marshaling init-server config: %w", err)
 		}
 
-		butaneCfg.AddFileInline(filepath.Join(k8sPath, "init.yaml"), new(string(initServerBytes)), 0o600)
+		roleSpecificCfgs[roleInit].AddFileInline(filepath.Join(k8sPath, "init.yaml"), new(string(initServerBytes)), 0o600)
 	}
 
 	if c.AgentConfig != nil {
@@ -376,7 +403,7 @@ func appendRke2Configuration(s *sys.System, butaneCfg *butane.Config, k *kuberne
 			return fmt.Errorf("failed marshaling agent config: %w", err)
 		}
 
-		butaneCfg.AddFileInline(filepath.Join(k8sPath, "agent.yaml"), new(string(agentBytes)), 0o600)
+		roleSpecificCfgs[roleAgent].AddFileInline(filepath.Join(k8sPath, "agent.yaml"), new(string(agentBytes)), 0o600)
 	}
 
 	if c.RegistriesConfig != nil {
@@ -385,7 +412,7 @@ func appendRke2Configuration(s *sys.System, butaneCfg *butane.Config, k *kuberne
 			return fmt.Errorf("failed marshaling agent config: %w", err)
 		}
 
-		butaneCfg.AddFileInline(filepath.Join(k8sPath, "registries.yaml"), new(string(registriesBytes)), 0o600)
+		sharedCfg.AddFileInline(filepath.Join(k8sPath, "registries.yaml"), new(string(registriesBytes)), 0o600)
 	}
 
 	if k.Network.IsManagedInternally() {
@@ -396,7 +423,7 @@ func appendRke2Configuration(s *sys.System, butaneCfg *butane.Config, k *kuberne
 			return fmt.Errorf("failed marshaling agent config: %w", err)
 		}
 
-		butaneCfg.AddFileInline(filepath.Join(manifestsPath, "k8s-vip.yaml"), new(string(vip)), 0o644)
+		roleSpecificCfgs[roleInit].AddFileInline(filepath.Join(manifestsPath, "k8s-vip.yaml"), new(string(vip)), 0o644)
 	}
 
 	return nil

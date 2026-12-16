@@ -28,6 +28,12 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+const (
+	ModeEmbedded = "embedded"
+	ModeSplit    = "split"
+	ModeExternal = "external"
+)
+
 type CustomizeFlags struct {
 	ConfigDir  string
 	OutputPath string
@@ -39,6 +45,7 @@ type CustomizeFlags struct {
 	CacheDir   string
 	Airgap     bool
 	Overlays   []string
+	ConfigOnly bool
 }
 
 var CustomizeArgs CustomizeFlags
@@ -49,9 +56,22 @@ func NewCustomizeCommand(appName string, action func(context.Context, *cli.Comma
 		Usage:     "Customize an image based on a release",
 		UsageText: fmt.Sprintf("%s customize", appName),
 		Before: func(ctx context.Context, cmd *cli.Command) (context.Context, error) {
-			modes := []string{"", "embedded", "split"}
+			modes := []string{"", ModeEmbedded, ModeSplit, ModeExternal}
 			if !slices.Contains(modes, CustomizeArgs.Mode) {
 				return ctx, cli.Exit("Error: Unsupported --mode option.", 1)
+			}
+
+			if CustomizeArgs.ConfigOnly {
+				if cmd.IsSet("mode") && CustomizeArgs.Mode != ModeExternal {
+					return ctx, cli.Exit("Error: --config-only can only be used with '--mode external'.", 1)
+				}
+				if cmd.IsSet("type") || cmd.IsSet("overlay") {
+					return ctx, cli.Exit("Error: --type and --overlay cannot be used with --config-only.", 1)
+				}
+				if CustomizeArgs.Airgap {
+					return ctx, cli.Exit("Error: --airgap cannot be used with --config-only.", 1)
+				}
+				CustomizeArgs.Mode = ModeExternal
 			}
 
 			cacheMode := cache.Mode(CustomizeArgs.Cache)
@@ -105,10 +125,11 @@ func NewCustomizeCommand(appName string, action func(context.Context, *cli.Comma
 			},
 			&cli.StringFlag{
 				Name: "mode",
-				Usage: "Customization mode, 'embedded' (config partition within image) or " +
-					"'split' (configuration directory separate from the image)",
+				Usage: "Customization mode, 'embedded' (all configuration inside the image), " +
+					"'split' (network and custom scripts outside the image, Ignition inside) or " +
+					"'external' (Ignition, network and custom scripts outisde the image)",
 				Destination: &CustomizeArgs.Mode,
-				Value:       "embedded",
+				Value:       ModeEmbedded,
 			},
 			&cli.StringFlag{
 				Name:        platformFlg,
@@ -142,6 +163,12 @@ func NewCustomizeCommand(appName string, action func(context.Context, *cli.Comma
 				Usage: "Build an image that can be deployed offline with all of the necessary artifacts automatically " +
 					"embedded into the image like Helm charts, Kubernetes artifacts, container images.",
 				Destination: &CustomizeArgs.Airgap,
+			},
+			&cli.BoolFlag{
+				Name: "config-only",
+				Usage: "Write only the external configuration, for an image built before with '--mode external'. " +
+					"The output goes to -o, or to <config-dir>/config-<timestamp>",
+				Destination: &CustomizeArgs.ConfigOnly,
 			},
 		},
 	}

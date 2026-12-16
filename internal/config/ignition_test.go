@@ -20,11 +20,19 @@ package config
 import (
 	"bytes"
 	"context"
+	"crypto/sha512"
+	"encoding/hex"
+	"encoding/json"
+	iofs "io/fs"
 	"path/filepath"
+	"regexp"
+	"strings"
 
+	"github.com/coreos/ignition/v2/config/v3_5/types"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/suse/elemental/v3/internal/butane"
 	v0 "github.com/suse/elemental/v3/internal/config/v0"
 	"github.com/suse/elemental/v3/internal/image"
 	"github.com/suse/elemental/v3/internal/image/kubernetes"
@@ -68,7 +76,7 @@ var _ = Describe("Ignition configuration", func() {
 		)
 		Expect(err).ToNot(HaveOccurred())
 
-		m = NewManager(system, nil,
+		m = NewManager(system,
 			WithUnpackFunc(func(ctx context.Context, imageRef, destDir string) error {
 				installSh := filepath.Join(destDir, "install.sh")
 				return fs.WriteFile(installSh, []byte("#!/bin/sh\necho test"), 0755)
@@ -294,4 +302,172 @@ passwd:
 			}),
 		)
 	})
+
+	Context("External configuration", func() {
+		k8s := filepath.Join("/", image.KubernetesPath())
+		runtimeEnv := filepath.Join("/", image.RuntimeEnvPath())
+		helmFile := filepath.Join(k8s, "helm", "rancher.yaml")
+		helmSecret := filepath.Join("/", image.KubernetesManifestsPath(), "rancher-secret.yaml")
+
+		var rm *resolver.ResolvedManifest
+		ignitionDir := filepath.Join(output.FirstbootConfigDir(), filepath.Dir(image.IgnitionFilePath()))
+
+		readIgnitionCfg := func(name string) ignitionContent {
+			data, err := fs.ReadFile(filepath.Join(ignitionDir, name))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(data).ToNot(ContainSubstring("\n"))
+
+			var c ignitionContent
+			Expect(json.Unmarshal(data, &c)).To(Succeed())
+			return c
+		}
+
+		writtenIgnitionCfgs := func() (files []string) {
+			for _, pattern := range []string{"*.ign", "*/*.ign"} {
+				found, err := vfs.FindFiles(fs, ignitionDir, pattern)
+				Expect(err).ToNot(HaveOccurred())
+				for _, f := range found {
+					files = append(files, strings.TrimPrefix(f, ignitionDir+"/"))
+				}
+			}
+			return files
+		}
+
+		k8sConf := func(nodes kubernetes.Nodes) *image.Configuration {
+			return &image.Configuration{
+				Release:    release.Release{Components: release.Components{Kubernetes: &struct{}{}, HelmCharts: []release.HelmChart{{Name: "rancher"}}}},
+				Kubernetes: kubernetes.Kubernetes{Nodes: nodes},
+			}
+		}
+
+		BeforeEach(func() {
+			helm := &helmConfiguratorMock{
+				configureFunc: func(_ *image.Configuration, _ *resolver.ResolvedManifest, c *butane.Config) ([]string, error) {
+					c.AddFileInline(helmFile, new("chart"), 0o600)
+					c.AddFileInline(helmSecret, new("secret"), 0o600)
+					return []string{"rancher.yaml"}, nil
+				},
+			}
+			m = NewManager(system, WithConfigMode(ModeExternal), WithHelm(helm))
+
+			rm = &resolver.ResolvedManifest{
+				CorePlatform: &core.ReleaseManifest{Components: core.Components{Kubernetes: &core.Kubernetes{}}},
+				Digest:       "sha256:abc",
+			}
+		})
+
+		It("writes only config.ign if Kubernetes is disabled", func() {
+			conf := &image.Configuration{ButaneConfig: map[string]any{"variant": "fcos", "version": "1.6.0"}}
+			Expect(m.configureSystem(ctx, conf, output, rm, nil)).To(Succeed())
+
+			Expect(writtenIgnitionCfgs()).To(ConsistOf("config.ign"))
+			c := readIgnitionCfg("config.ign")
+			Expect(c.units()).To(ContainElement(validateImageUnitName))
+			Expect(c.Ignition.Config.Merge).To(HaveLen(1))
+
+			info, err := fs.Stat(filepath.Join(ignitionDir, "config.ign"))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(info.Mode().Perm()).To(Equal(iofs.FileMode(0o600)))
+		})
+
+		It("writes the hash of each file next to it and logs its size", func() {
+			Expect(m.configureSystem(ctx, k8sConf(nil), output, rm, nil)).To(Succeed())
+
+			for _, name := range []string{"roles/init.ign", "roles/server.ign", "roles/agent.ign"} {
+				data, err := fs.ReadFile(filepath.Join(ignitionDir, name))
+				Expect(err).ToNot(HaveOccurred())
+				sum := sha512.Sum512(data)
+				hash := "sha512-" + hex.EncodeToString(sum[:])
+
+				stored, err := fs.ReadFile(filepath.Join(ignitionDir, name+".sha512"))
+				Expect(err).ToNot(HaveOccurred())
+				Expect(string(stored)).To(Equal(hash + "\n"))
+				Expect(buffer.String()).To(MatchRegexp(regexp.QuoteMeta(name) + `\s+\d+\.\d KiB\s+` + hash))
+			}
+		})
+
+		It("writes one file for each role if no nodes are defined", func() {
+			Expect(m.configureSystem(ctx, k8sConf(nil), output, rm, nil)).To(Succeed())
+			Expect(writtenIgnitionCfgs()).To(ConsistOf("roles/init.ign", "roles/server.ign", "roles/agent.ign"))
+
+			initIgn, server, agent := readIgnitionCfg("roles/init.ign"), readIgnitionCfg("roles/server.ign"), readIgnitionCfg("roles/agent.ign")
+			for _, c := range []ignitionContent{initIgn, server, agent} {
+				Expect(c.paths()).To(ContainElements(runtimeEnv, k8s+"/registries.yaml", k8s+"/"+k8sConfDeployScriptName))
+				Expect(c.units()).To(ContainElements(k8sConfigUnitName, validateImageUnitName))
+				Expect(c.Ignition.Config.Merge).To(BeEmpty())
+			}
+
+			Expect(initIgn.paths()).To(ContainElements(k8s+"/init.yaml", helmFile, helmSecret, k8s+"/"+k8sResDeployScriptName))
+			Expect(initIgn.paths()).ToNot(ContainElements(k8s+"/server.yaml", k8s+"/agent.yaml"))
+			Expect(initIgn.units()).To(ContainElement(k8sResourcesUnitName))
+
+			Expect(server.paths()).To(ContainElement(k8s + "/server.yaml"))
+			Expect(agent.paths()).To(ContainElement(k8s + "/agent.yaml"))
+			for _, c := range []ignitionContent{server, agent} {
+				Expect(c.paths()).ToNot(ContainElements(k8s+"/init.yaml", helmFile, helmSecret))
+				Expect(c.units()).ToNot(ContainElement(k8sResourcesUnitName))
+			}
+			Expect(server.paths()).ToNot(ContainElement(k8s + "/agent.yaml"))
+			Expect(agent.paths()).ToNot(ContainElement(k8s + "/server.yaml"))
+		})
+
+		It("writes node files for static nodes and role files for more nodes", func() {
+			conf := k8sConf(kubernetes.Nodes{
+				{Hostname: "cp-1", Type: kubernetes.NodeTypeServer, Init: true},
+				{Hostname: "w-1", Type: kubernetes.NodeTypeAgent},
+			})
+			conf.ButaneConfig = map[string]any{"variant": "fcos", "version": "1.6.0"}
+			Expect(m.configureSystem(ctx, conf, output, rm, nil)).To(Succeed())
+			Expect(writtenIgnitionCfgs()).To(ConsistOf("nodes/cp-1.ign", "nodes/w-1.ign", "roles/server.ign", "roles/agent.ign"))
+
+			for _, name := range writtenIgnitionCfgs() {
+				Expect(readIgnitionCfg(name).Ignition.Config.Merge).To(HaveLen(1))
+			}
+
+			cp, w := readIgnitionCfg("nodes/cp-1.ign"), readIgnitionCfg("nodes/w-1.ign")
+			for _, c := range []ignitionContent{cp, w} {
+				Expect(c.paths()).To(ContainElement("/etc/hostname"))
+				Expect(c.paths()).ToNot(ContainElement(runtimeEnv))
+			}
+			Expect(cp.paths()).To(ContainElements(k8s+"/init.yaml", helmFile))
+			Expect(w.paths()).To(ContainElement(k8s + "/agent.yaml"))
+		})
+
+		DescribeTable("renders the image validation unit with the build paths",
+			func(k8s bool) {
+				unit, err := writeImageValidationService("sha512:abc", k8s)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(unit).To(ContainSubstring("grep -qxF -- sha512:abc " + filepath.Join("/", image.ReleaseDigestPath()) + "; then"))
+
+				k8sCheck := "[ ! -f " + filepath.Join("/", image.KubernetesInstallPath(), k8sInstallSh) + " ]"
+				if k8s {
+					Expect(unit).To(ContainSubstring(k8sCheck))
+				} else {
+					Expect(unit).ToNot(ContainSubstring(k8sCheck))
+				}
+			},
+			Entry("with Kubernetes", true),
+			Entry("without Kubernetes", false),
+		)
+	})
 })
+
+type ignitionContent struct {
+	types.Config
+}
+
+func (c ignitionContent) paths() []string {
+	var p []string
+	for _, f := range c.Storage.Files {
+		p = append(p, f.Path)
+	}
+	return p
+}
+
+func (c ignitionContent) units() []string {
+	var u []string
+	for _, unit := range c.Systemd.Units {
+		u = append(u, unit.Name)
+	}
+	return u
+}

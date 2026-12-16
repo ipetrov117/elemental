@@ -94,12 +94,7 @@ components:
 	})
 
 	It("tests various options of release-info command", func() {
-		manifestPath, err := tfs.RawPath("/etc/elemental3/manifest.yaml")
-		Expect(err).ToNot(HaveOccurred())
-		manifestPath = "file://" + manifestPath
-
-		err = cliCmd.Run(ctx, []string{"", manifestPath})
-		Expect(err).ToNot(HaveOccurred())
+		Expect(cliCmd.Run(ctx, []string{"", "file:///etc/elemental3/manifest.yaml"})).To(Succeed())
 		Expect(buffer).To(ContainSubstring("CORE PLATFORM"))
 		Expect(buffer).To(ContainSubstring("suse-core-test"))
 		Expect(buffer).To(MatchRegexp(`Elemental Version\s+\S\s+3\.0`))
@@ -122,9 +117,7 @@ components:
 		Expect(found).To(BeTrue())
 		Expect(tfs.WriteFile("/etc/elemental3/manifest.yaml", []byte("components:"+withoutMetadata), vfs.FilePerm)).To(Succeed())
 
-		manifestPath, err := tfs.RawPath("/etc/elemental3/manifest.yaml")
-		Expect(err).ToNot(HaveOccurred())
-		Expect(cliCmd.Run(ctx, []string{"", "file://" + manifestPath})).To(Succeed())
+		Expect(cliCmd.Run(ctx, []string{"", "file:///etc/elemental3/manifest.yaml"})).To(Succeed())
 		Expect(buffer).To(MatchRegexp(`Elemental Version\s+\S\s+Unknown`))
 		Expect(buffer).To(ContainSubstring("registry.suse.com/elemental/rke2/rke2:1.35.5_rke2r1"))
 	})

@@ -19,7 +19,8 @@ package source
 
 import (
 	"fmt"
-	"os"
+
+	"github.com/suse/elemental/v3/pkg/sys/vfs"
 )
 
 type OCIFileExtractor interface {
@@ -30,11 +31,13 @@ type OCIFileExtractor interface {
 
 type ReleaseManifestReader struct {
 	extractor OCIFileExtractor
+	fs        vfs.FS
 }
 
-func NewReader(ociFileExtractor OCIFileExtractor) *ReleaseManifestReader {
+func NewReader(ociFileExtractor OCIFileExtractor, fs vfs.FS) *ReleaseManifestReader {
 	return &ReleaseManifestReader{
 		extractor: ociFileExtractor,
+		fs:        fs,
 	}
 }
 
@@ -54,5 +57,5 @@ func (r *ReleaseManifestReader) Read(src *ReleaseManifestSource) ([]byte, error)
 }
 
 func (r *ReleaseManifestReader) readLocal(path string) ([]byte, error) {
-	return os.ReadFile(path)
+	return r.fs.ReadFile(path)
 }

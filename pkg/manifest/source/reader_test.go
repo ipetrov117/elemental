@@ -19,12 +19,12 @@ package source_test
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/suse/elemental/v3/pkg/manifest/source"
+	sysmock "github.com/suse/elemental/v3/pkg/sys/mock"
+	"github.com/suse/elemental/v3/pkg/sys/vfs"
 )
 
 const (
@@ -33,24 +33,22 @@ const (
 )
 
 var _ = Describe("ReleaseManifestReader", Ordered, Label("release-manifest"), func() {
-	var testDir string
-	var testFilePath string
+	const testFilePath = "/" + testFile
+	var fs vfs.FS
+	var cleanup func()
 	var fileExtr *OCIFileExtractorMock
 	var reader *source.ReleaseManifestReader
 	BeforeAll(func() {
 		var err error
-		testDir, err = os.MkdirTemp("", "elemental-manifest-source-*")
+		fs, cleanup, err = sysmock.TestFS(map[string]string{testFilePath: dummyContent})
 		Expect(err).ToNot(HaveOccurred())
 
-		testFilePath = filepath.Join(testDir, testFile)
-		Expect(os.WriteFile(testFilePath, []byte(dummyContent), 0644)).To(Succeed())
-
 		fileExtr = &OCIFileExtractorMock{manifestPath: testFilePath}
-		reader = source.NewReader(fileExtr)
+		reader = source.NewReader(fileExtr, fs)
 	})
 
 	AfterAll(func() {
-		Expect(os.RemoveAll(testDir)).To(Succeed())
+		cleanup()
 	})
 
 	It("reads from a local manifest source", func() {
@@ -73,7 +71,7 @@ var _ = Describe("ReleaseManifestReader", Ordered, Label("release-manifest"), fu
 	})
 	It("fails to read from an oci manifest source", func() {
 		failingExtr := &OCIFileExtractorMock{fail: true}
-		failingReader := source.NewReader(failingExtr)
+		failingReader := source.NewReader(failingExtr, fs)
 		data, err := failingReader.Read(getSource(source.OCI, "registry.com/foo/bar/test:0.0.1"))
 		Expect(err).To(HaveOccurred())
 		Expect(err).To(MatchError("extracting file from OCI image 'registry.com/foo/bar/test:0.0.1': failed extract"))

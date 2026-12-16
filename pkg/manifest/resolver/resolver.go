@@ -18,8 +18,11 @@ limitations under the License.
 package resolver
 
 import (
+	_ "crypto/sha512" // registers the hash for digest.SHA512
 	"errors"
 	"fmt"
+
+	"github.com/opencontainers/go-digest"
 
 	"github.com/suse/elemental/v3/pkg/log"
 	"github.com/suse/elemental/v3/pkg/manifest/api/core"
@@ -35,6 +38,8 @@ type ResolvedManifest struct {
 	CorePlatform *core.ReleaseManifest
 	// Solution release manifest that extends the core platform
 	SolutionExtension *solution.ReleaseManifest
+	// Digest identifies the exact release manifest content that was resolved
+	Digest digest.Digest
 }
 
 type SourceReader interface {
@@ -100,16 +105,19 @@ func (rm *ResolvedManifest) GetElementalVersion() (semverutil.Version, error) {
 
 // Resolve resolves a release manifest at a given uri to its
 // underlying component parts (i.e. solution and core platform)
+// and returns them along with the digest of the resolved manifest.
 func (r *Resolver) Resolve(uri string) (*ResolvedManifest, error) {
+	d := digest.SHA512.Digester()
 	resolved := &ResolvedManifest{}
-	if err := r.resolveRecursive(uri, resolved); err != nil {
+	if err := r.resolveRecursive(uri, resolved, d); err != nil {
 		return nil, err
 	}
 
+	resolved.Digest = d.Digest()
 	return resolved, nil
 }
 
-func (r *Resolver) resolveRecursive(uri string, rm *ResolvedManifest) error {
+func (r *Resolver) resolveRecursive(uri string, rm *ResolvedManifest, d digest.Digester) error {
 	rmSrc, err := source.ParseFromURI(uri)
 	if err != nil {
 		return fmt.Errorf("unable to convert uri '%s' to manifest source: %w", uri, err)
@@ -123,6 +131,8 @@ func (r *Resolver) resolveRecursive(uri string, rm *ResolvedManifest) error {
 	if len(data) == 0 {
 		return fmt.Errorf("empty file passed as release manifest: '%s'", rmSrc.URI())
 	}
+
+	d.Hash().Write(data)
 
 	solutionManifest, solErr := solution.Parse(data)
 	if solErr != nil {
@@ -138,5 +148,5 @@ func (r *Resolver) resolveRecursive(uri string, rm *ResolvedManifest) error {
 	rm.SolutionExtension = solutionManifest
 
 	coreReleaseManifestOCI := fmt.Sprintf("%s://%s", source.OCI, rm.SolutionExtension.CorePlatform.Image)
-	return r.resolveRecursive(coreReleaseManifestOCI, rm)
+	return r.resolveRecursive(coreReleaseManifestOCI, rm, d)
 }

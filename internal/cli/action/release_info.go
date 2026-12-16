@@ -167,7 +167,7 @@ func manifestResolver(s *sys.System, out config.Output, local bool) (*resolver.R
 		return nil, fmt.Errorf("initializing OCI release manifest extractor: %w", err)
 	}
 
-	return resolver.New(source.NewReader(extr)), nil
+	return resolver.New(source.NewReader(extr, s.FS())), nil
 }
 
 func printManifest(manifest *resolver.ResolvedManifest, arg string, out io.Writer) error {

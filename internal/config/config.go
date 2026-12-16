@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 
 	"go.yaml.in/yaml/v3"
@@ -36,7 +37,10 @@ import (
 
 type SchemaVersion string
 
-const SchemaV0 SchemaVersion = "v0"
+const (
+	SchemaV0     SchemaVersion = "v0"
+	SchemaLatest               = SchemaV0
+)
 
 type Output struct {
 	RootPath string
@@ -59,7 +63,7 @@ func NewOutput(fs vfs.FS, rootPath, configPath string) (Output, error) {
 	}
 
 	if configPath != "" {
-		if err := vfs.MkdirAll(fs, configPath, vfs.DirPerm); err != nil {
+		if err := vfs.MkdirAll(fs, configPath, 0o700); err != nil {
 			return Output{}, err
 		}
 	}
@@ -144,7 +148,9 @@ func LoadSchemaVersion(f vfs.FS, configDir string) (SchemaVersion, error) {
 	installFilepath := filepath.Join(configDir, "install.yaml")
 
 	data, err := f.ReadFile(installFilepath)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
+		return SchemaLatest, nil
+	} else if err != nil {
 		return "", fmt.Errorf("reading config file '%s': %w", installFilepath, err)
 	}
 

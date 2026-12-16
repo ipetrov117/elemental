@@ -37,7 +37,7 @@ type Definition struct {
 }
 
 type Configuration struct {
-	Installation install.Installation  `validate:"required"`
+	Installation install.Installation  `validate:"omitempty"`
 	Release      release.Release       `validate:"required,lcmrequired"`
 	Kubernetes   kubernetes.Kubernetes `validate:"omitempty"`
 	Network      Network               `validate:"omitempty"`

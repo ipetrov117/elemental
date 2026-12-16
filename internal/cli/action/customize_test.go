@@ -22,6 +22,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/suse/elemental/v3/internal/cli/action"
+	cmdpkg "github.com/suse/elemental/v3/internal/cli/cmd"
 	sysmock "github.com/suse/elemental/v3/pkg/sys/mock"
 	"github.com/suse/elemental/v3/pkg/sys/vfs"
 )
@@ -80,5 +81,58 @@ var _ = Describe("Customize overlays", Label("customize"), func() {
 		paths, err := action.ResolveOverlayPaths(fs, "/config/sub/../base.qcow2", []string{"node1"})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(paths).To(Equal([]string{"/config/node1.qcow2"}))
+	})
+})
+
+var _ = Describe("Customize external", Label("customize"), func() {
+	var fs vfs.FS
+	var cleanup func()
+
+	BeforeEach(func() {
+		var err error
+		fs, cleanup, err = sysmock.TestFS(map[string]any{})
+		Expect(err).ToNot(HaveOccurred())
+	})
+	AfterEach(func() {
+		cleanup()
+	})
+
+	It("writes only the configuration to the output path with --config-only", func() {
+		args := &cmdpkg.CustomizeFlags{ConfigOnly: true, OutputPath: "/out/config", ConfigDir: "/config"}
+		imagePath, configPath := action.ResolveOutputPaths(fs, args)
+		Expect(imagePath).To(BeEmpty())
+		Expect(configPath).To(Equal("/out/config"))
+
+		args.OutputPath = ""
+		_, configPath = action.ResolveOutputPaths(fs, args)
+		Expect(configPath).To(HavePrefix("/config/config-"))
+	})
+})
+
+var _ = Describe("Customize definition", Label("customize"), func() {
+	var fs vfs.FS
+	var cleanup func()
+
+	BeforeEach(func() {
+		var err error
+		fs, cleanup, err = sysmock.TestFS(map[string]any{
+			"/config/release.yaml": "manifestURI: oci://registry.foo.bar/release-manifest:0.0.1\n",
+		})
+		Expect(err).ToNot(HaveOccurred())
+	})
+	AfterEach(func() {
+		cleanup()
+	})
+
+	It("requires install.yaml to build an image", func() {
+		args := &cmdpkg.CustomizeFlags{ConfigDir: "/config", Platform: "linux/amd64"}
+		_, err := action.DigestCustomizeDefinition(fs, args, "/out/image.raw", nil)
+		Expect(err).To(MatchError("install.yaml is required for image customization"))
+	})
+
+	It("does not require install.yaml with --config-only", func() {
+		args := &cmdpkg.CustomizeFlags{Mode: cmdpkg.ModeExternal, ConfigOnly: true, ConfigDir: "/config", Platform: "linux/amd64"}
+		_, err := action.DigestCustomizeDefinition(fs, args, "", nil)
+		Expect(err).ToNot(HaveOccurred())
 	})
 })

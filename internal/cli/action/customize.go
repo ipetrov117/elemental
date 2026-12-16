@@ -18,6 +18,7 @@ limitations under the License.
 package action
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os/signal"
@@ -30,12 +31,11 @@ import (
 
 	cmdpkg "github.com/suse/elemental/v3/internal/cli/cmd"
 	"github.com/suse/elemental/v3/internal/config"
-	v0 "github.com/suse/elemental/v3/internal/config/v0"
 	"github.com/suse/elemental/v3/internal/customize"
 	"github.com/suse/elemental/v3/internal/image"
+	"github.com/suse/elemental/v3/internal/image/install"
 	"github.com/suse/elemental/v3/pkg/cache"
 	"github.com/suse/elemental/v3/pkg/extractor"
-	"github.com/suse/elemental/v3/pkg/helm"
 	"github.com/suse/elemental/v3/pkg/sys"
 	"github.com/suse/elemental/v3/pkg/sys/platform"
 	"github.com/suse/elemental/v3/pkg/sys/vfs"
@@ -51,9 +51,10 @@ func Customize(ctx context.Context, cmd *cli.Command) error {
 	args := &cmdpkg.CustomizeArgs
 
 	imagePath, configPath := resolveOutputPaths(fs, args)
-	if imagePathExists, err := vfs.Exists(fs, imagePath); err == nil && imagePathExists {
-		logger.Error("Output image path %s already exists, will not overwrite", imagePath)
-		return fmt.Errorf("output image path %s already exists", imagePath)
+	targetPath := cmp.Or(imagePath, filepath.Join(configPath, "ignition"))
+	if exists, _ := vfs.Exists(fs, targetPath); exists {
+		logger.Error("Output path %s already exists, will not overwrite", targetPath)
+		return fmt.Errorf("output path %s already exists", targetPath)
 	}
 
 	overlayPaths, err := resolveOverlayPaths(fs, imagePath, args.Overlays)
@@ -62,7 +63,7 @@ func Customize(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 
-	logger.Info("Customizing image at %s", imagePath)
+	logger.Info("Customizing %s", targetPath)
 
 	output, err := config.NewOutput(fs, "", configPath)
 	if err != nil {
@@ -86,30 +87,57 @@ func Customize(ctx context.Context, cmd *cli.Command) error {
 	ctxCancel, cancelFunc := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGINT)
 	defer cancelFunc()
 
-	customizeRunner, err := setupCustomizeRunner(ctxCancel, system, args, output)
+	c, err := setupCache(system, args)
+	if err != nil {
+		logger.Error("Setting up cache failed")
+		return err
+	}
+
+	cfgMode := config.ModeEmbedded
+	if args.Mode == cmdpkg.ModeExternal {
+		cfgMode = config.ModeExternal
+		if args.ConfigOnly {
+			cfgMode = config.ModeExternalConfigOnly
+		}
+	}
+
+	manager := config.NewManager(system, config.WithCache(c), config.WithAirgap(args.Airgap), config.WithConfigMode(cfgMode))
+
+	logger.Info("Configuring image components")
+	rm, err := manager.ConfigureComponents(ctxCancel, def.Configuration, output)
+	if err != nil {
+		logger.Error("Configuring image components failed")
+		return err
+	}
+
+	if args.ConfigOnly {
+		return nil
+	}
+
+	customizeRunner, err := setupCustomizeRunner(ctxCancel, system, output, c)
 	if err != nil {
 		logger.Error("Setting up customization runner failed")
 		return err
 	}
 
-	if err = customizeRunner.Run(ctxCancel, def, output); err != nil {
-		logger.Error("Customizing installer media failed")
-		return err
-	}
-
-	return nil
+	return customizeRunner.Run(ctxCancel, def, rm, output)
 }
 
 func resolveOutputPaths(fs vfs.FS, args *cmdpkg.CustomizeFlags) (imagePath, configPath string) {
+	timestamp := time.Now().UTC().Format("2006-01-02T15-04-05")
+	if args.ConfigOnly {
+		return "", cmp.Or(args.OutputPath, filepath.Join(args.ConfigDir, "config-"+timestamp))
+	}
+
 	imagePath = args.OutputPath
-	imageName := fmt.Sprintf("image-%s.%s", time.Now().UTC().Format("2006-01-02T15-04-05"), args.MediaType)
+	imageName := fmt.Sprintf("image-%s.%s", timestamp, args.MediaType)
 	if imagePath == "" {
 		imagePath = filepath.Join(args.ConfigDir, imageName)
 	} else if isDir, err := vfs.IsDir(fs, imagePath); err == nil && isDir {
 		imagePath = filepath.Join(imagePath, imageName)
 	}
 
-	if args.Mode == "split" {
+	if args.Mode == cmdpkg.ModeSplit || args.Mode == cmdpkg.ModeExternal {
 		imagePathBase := filepath.Base(imagePath)
 		baseName := strings.TrimSuffix(imagePathBase, filepath.Ext(imagePathBase))
 
@@ -154,17 +182,7 @@ func resolveOverlayPaths(fs vfs.FS, imagePath string, names []string) ([]string,
 	return paths, nil
 }
 
-func setupCustomizeRunner(
-	ctx context.Context,
-	s *sys.System,
-	args *cmdpkg.CustomizeFlags,
-	output config.Output,
-) (*customize.Runner, error) {
-	c, err := setupCache(s, args)
-	if err != nil {
-		return nil, fmt.Errorf("setting up cache: %w", err)
-	}
-
+func setupCustomizeRunner(ctx context.Context, s *sys.System, output config.Output, c *cache.Cache) (*customize.Runner, error) {
 	extr, err := setupFileExtractor(ctx, s, output, c)
 	if err != nil {
 		return nil, fmt.Errorf("setting up file extractor: %w", err)
@@ -172,7 +190,6 @@ func setupCustomizeRunner(
 
 	return &customize.Runner{
 		System:        s,
-		ConfigManager: setupConfigManager(s, args.ConfigDir, output, c, args.Airgap),
 		FileExtractor: extr,
 	}, nil
 }
@@ -214,27 +231,6 @@ func resolveCacheDir(s *sys.System, cacheDir, configDir string, policy cache.Pol
 	return "", fmt.Errorf("cache directory '%s' does not exist, make sure it is mounted", cacheDir)
 }
 
-func setupConfigManager(s *sys.System, configDir string, output config.Output, c *cache.Cache, airgap bool) *config.Manager {
-	valuesResolver := &helm.ValuesResolver{
-		FS:        s.FS(),
-		ValuesDir: v0.Dir(configDir).HelmValuesDir(),
-	}
-
-	helmConfigurator := config.NewHelm(valuesResolver, s.Logger())
-	helmConfigurator.FS = s.FS()
-	helmConfigurator.Puller = helm.NewPuller(s)
-	helmConfigurator.Cache = c
-	helmConfigurator.ChartsDir = output.HelmChartsStoreDir()
-	helmConfigurator.Airgap = airgap
-
-	return config.NewManager(
-		s,
-		helmConfigurator,
-		config.WithCache(c),
-		config.WithAirgap(airgap),
-	)
-}
-
 func setupFileExtractor(ctx context.Context, s *sys.System, outDir config.Output, c *cache.Cache) (extr *extractor.OCIFileExtractor, err error) {
 	const isoSearchGlob = "/iso/*.iso"
 
@@ -260,6 +256,10 @@ func digestCustomizeDefinition(f vfs.FS, args *cmdpkg.CustomizeFlags, imagePath 
 	conf, err := config.Parse(f, args.ConfigDir)
 	if err != nil {
 		return nil, fmt.Errorf("parsing configuration directory %s: %w", args.ConfigDir, err)
+	}
+
+	if !args.ConfigOnly && conf.Installation == (install.Installation{}) {
+		return nil, fmt.Errorf("install.yaml is required for image customization")
 	}
 
 	return &image.Definition{

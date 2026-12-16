@@ -45,10 +45,6 @@ const (
 //go:embed templates/auto_installer.sh.tpl
 var autoInstallerScriptTpl string
 
-type configManager interface {
-	ConfigureComponents(ctx context.Context, conf *image.Configuration, output config.Output) (*resolver.ResolvedManifest, error)
-}
-
 type ociFileExtractor interface {
 	ExtractFrom(uri string) (path string, err error)
 }
@@ -59,20 +55,12 @@ type media interface {
 
 type Runner struct {
 	System        *sys.System
-	ConfigManager configManager
 	FileExtractor ociFileExtractor
 	Media         media
 }
 
-func (r *Runner) Run(ctx context.Context, def *image.Definition, output config.Output) (err error) {
+func (r *Runner) Run(ctx context.Context, def *image.Definition, rm *resolver.ResolvedManifest, output config.Output) (err error) {
 	logger := r.System.Logger()
-
-	logger.Info("Configuring image components")
-	rm, err := r.ConfigManager.ConfigureComponents(ctx, def.Configuration, output)
-	if err != nil {
-		logger.Error("Configuring image components failed")
-		return err
-	}
 
 	containerImage := rm.CorePlatform.Components.OperatingSystem.Image.ISO
 	logger.Info("Extracting ISO from container image %s", containerImage)

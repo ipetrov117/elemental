@@ -22,12 +22,14 @@ import (
 	"path/filepath"
 )
 
+const IgnitionFileExt = ".ign"
+
 func ExtensionsPath() string {
 	return filepath.Join("var", "lib", "extensions")
 }
 
 func IgnitionFilePath() string {
-	return filepath.Join("ignition", "config.ign")
+	return filepath.Join("ignition", "config"+IgnitionFileExt)
 }
 
 func IgnitionBaseConfigPath() string {
@@ -40,6 +42,10 @@ func ElementalPath() string {
 
 func RuntimeEnvPath() string {
 	return filepath.Join(ElementalPath(), "runtime.env")
+}
+
+func ReleaseDigestPath() string {
+	return filepath.Join(ElementalPath(), "release-manifest.sha512")
 }
 
 func KubernetesPath() string {

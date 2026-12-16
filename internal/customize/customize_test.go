@@ -50,7 +50,7 @@ var _ = Describe("Customize runner", Label("customize"), func() {
 	}
 
 	const (
-		installerDescr string = `
+		installerDescr = `
 disks:
   - partitions:
     - label: EFI
@@ -93,6 +93,7 @@ disks:
 	var fs vfs.FS
 	var cleanup func()
 	var customizeRunner *customize.Runner
+	var rm *resolver.ResolvedManifest
 	var sysRunner *sysmock.Runner
 
 	var sideEffects map[string]func(...string) ([]byte, error)
@@ -116,24 +117,24 @@ disks:
 			return sysRunner.ReturnValue, sysRunner.ReturnError
 		}
 		Expect(vfs.MkdirAll(fs, output.RootPath, vfs.DirPerm)).To(Succeed())
+		// The config manager prepares the overlays before the runner builds the image
+		Expect(vfs.MkdirAll(fs, output.OverlaysDir(), vfs.DirPerm)).To(Succeed())
+
+		rm = &resolver.ResolvedManifest{
+			Digest: "sha512:abc",
+			CorePlatform: &core.ReleaseManifest{
+				Components: core.Components{
+					OperatingSystem: &core.OperatingSystem{
+						Image: core.Image{
+							ISO: expectedISO,
+						},
+					},
+				},
+			},
+		}
 
 		customizeRunner = &customize.Runner{
 			System: s,
-			ConfigManager: &configManagerMock{
-				configFunc: func(ctx context.Context, conf *image.Configuration, output config.Output) (*resolver.ResolvedManifest, error) {
-					return &resolver.ResolvedManifest{
-						CorePlatform: &core.ReleaseManifest{
-							Components: core.Components{
-								OperatingSystem: &core.OperatingSystem{
-									Image: core.Image{
-										ISO: expectedISO,
-									},
-								},
-							},
-						},
-					}, nil
-				},
-			},
 			FileExtractor: &fileExtractorMock{
 				extractFunc: func(uri string) (path string, err error) {
 					return "", nil
@@ -190,7 +191,7 @@ disks:
 		// Simulate first boot configuration without Ignition
 		Expect(vfs.MkdirAll(fs, output.FirstbootConfigDir(), vfs.DirPerm)).To(Succeed())
 
-		err := customizeRunner.Run(context.Background(), def, output)
+		err := customizeRunner.Run(context.Background(), def, rm, output)
 		Expect(err).ToNot(HaveOccurred())
 		defaultCustomizeDeploymentValidation(customizeDeployment, def)
 
@@ -262,7 +263,7 @@ disks:
 		// Simulate first boot configuration without Ignition
 		Expect(vfs.MkdirAll(fs, output.FirstbootConfigDir(), vfs.DirPerm)).To(Succeed())
 
-		err := customizeRunner.Run(context.Background(), def, output)
+		err := customizeRunner.Run(context.Background(), def, rm, output)
 		Expect(err).ToNot(HaveOccurred())
 		defaultCustomizeDeploymentValidation(customizeDeployment, def)
 
@@ -311,7 +312,7 @@ disks:
 			},
 		}
 
-		err := customizeRunner.Run(context.Background(), def, output)
+		err := customizeRunner.Run(context.Background(), def, rm, output)
 		Expect(err).ToNot(HaveOccurred())
 		defaultCustomizeDeploymentValidation(customizeDeployment, def)
 		Expect(customizeDeployment.Disks[0].Device).To(BeEmpty())
@@ -353,7 +354,7 @@ disks:
 		Expect(vfs.MkdirAll(fs, filepath.Dir(ignFile), vfs.DirPerm)).To(Succeed())
 		Expect(fs.WriteFile(ignFile, []byte("ignition data"), vfs.FilePerm)).To(Succeed())
 
-		err := customizeRunner.Run(context.Background(), def, output)
+		err := customizeRunner.Run(context.Background(), def, rm, output)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(customizeDeployment.BootConfig.InitrdExtensions).To(Equal([]string{output.InitrdExtensionFile()}))
 		Expect(customizeDeployment.Disks[0].Partitions[3]).To(Equal(&deployment.Partition{
@@ -391,21 +392,9 @@ disks:
 
 		Expect(vfs.MkdirAll(fs, output.FirstbootConfigDir(), vfs.DirPerm)).To(Succeed())
 
-		err := customizeRunner.Run(context.Background(), def, output)
+		err := customizeRunner.Run(context.Background(), def, rm, output)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(customizeDeployment.BootConfig.InitrdExtensions).To(BeEmpty())
-	})
-
-	It("fails to configure components", func() {
-		customizeRunner.ConfigManager = &configManagerMock{
-			configFunc: func(ctx context.Context, conf *image.Configuration, output config.Output) (*resolver.ResolvedManifest, error) {
-				return nil, fmt.Errorf("missing manifest")
-			},
-		}
-
-		err := customizeRunner.Run(context.Background(), &image.Definition{}, output)
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(Equal("missing manifest"))
 	})
 
 	It("fails to extract iso from container", func() {
@@ -415,7 +404,7 @@ disks:
 			},
 		}
 
-		err := customizeRunner.Run(context.Background(), &image.Definition{}, output)
+		err := customizeRunner.Run(context.Background(), &image.Definition{}, rm, output)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(Equal("extract error"))
 	})
@@ -431,7 +420,7 @@ disks:
 			},
 		}
 
-		err := customizeRunner.Run(context.Background(), &image.Definition{}, output)
+		err := customizeRunner.Run(context.Background(), &image.Definition{}, rm, output)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("'missing.iso': xorriso command failed"))
 	})
@@ -443,7 +432,7 @@ disks:
 			},
 		}
 
-		err := customizeRunner.Run(context.Background(), def, output)
+		err := customizeRunner.Run(context.Background(), def, rm, output)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(Equal("unsupported media type foo: unsupported operation"))
 	})
@@ -458,7 +447,7 @@ disks:
 			},
 		}
 
-		err := customizeRunner.Run(context.Background(), def, output)
+		err := customizeRunner.Run(context.Background(), def, rm, output)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(Equal("missing device configuration for ISO image type"))
 
@@ -484,7 +473,7 @@ disks:
 			},
 		}
 
-		err := customizeRunner.Run(context.Background(), def, output)
+		err := customizeRunner.Run(context.Background(), def, rm, output)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(Equal("customization error"))
 	})
@@ -505,7 +494,7 @@ disks:
 			},
 		}
 
-		Expect(customizeRunner.Run(context.Background(), def, output)).To(Succeed())
+		Expect(customizeRunner.Run(context.Background(), def, rm, output)).To(Succeed())
 		Expect(sysRunner.IncludesCmds([][]string{
 			{"qemu-img", "create", "-f", "qcow2", "-b", "customized.qcow2", "-F", "qcow2", "/images/node1.qcow2"},
 			{"qemu-img", "create", "-f", "qcow2", "-b", "customized.qcow2", "-F", "qcow2", "/images/node2.qcow2"},
@@ -526,7 +515,7 @@ disks:
 			},
 		}
 
-		err := customizeRunner.Run(context.Background(), def, output)
+		err := customizeRunner.Run(context.Background(), def, rm, output)
 		Expect(err).To(MatchError(ContainSubstring("only supported for qcow2")))
 	})
 
@@ -544,24 +533,12 @@ disks:
 			},
 		}
 
-		err := customizeRunner.Run(context.Background(), def, output)
+		err := customizeRunner.Run(context.Background(), def, rm, output)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(Equal("invalid disk size definition '35Invalid'"))
 
 	})
 })
-
-type configManagerMock struct {
-	configFunc func(ctx context.Context, conf *image.Configuration, output config.Output) (*resolver.ResolvedManifest, error)
-}
-
-func (c *configManagerMock) ConfigureComponents(ctx context.Context, conf *image.Configuration, output config.Output) (*resolver.ResolvedManifest, error) {
-	if c.configFunc != nil {
-		return c.configFunc(ctx, conf, output)
-	}
-
-	panic("not implemented")
-}
 
 type fileExtractorMock struct {
 	extractFunc func(uri string) (path string, err error)
@@ -594,12 +571,8 @@ func defaultCustomizeDeploymentValidation(dep *deployment.Deployment, def *image
 	Expect(dep.BootConfig.KernelCmdline).To(Equal(expectedCMD))
 	Expect(dep.Security.CryptoPolicy).To(Equal(crypto.FIPSPolicy))
 
-	if def.Image.ImageType == "iso" {
-		expectedImgSrc := deployment.NewDirSrc("/_out/overlays")
-		Expect(dep.OverlayTree).To(Equal(expectedImgSrc))
-	} else {
-		Expect(dep.OverlayTree).To(BeNil())
-	}
+	// The overlays always hold at least the release manifest digest
+	Expect(dep.OverlayTree).To(Equal(deployment.NewDirSrc("/_out/overlays")))
 
 	Expect(dep.Installer.CfgScript).To(Equal("/_out/auto_installer.sh"))
 }

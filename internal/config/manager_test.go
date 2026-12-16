@@ -210,6 +210,7 @@ passwd:
 			}, nil
 		}
 		activeReleaseManifest = &resolver.ResolvedManifest{
+			Digest: "sha512:abc",
 			CorePlatform: &core.ReleaseManifest{
 				Metadata: &core.Metadata{
 					Elemental: &core.Elemental{
@@ -258,7 +259,7 @@ passwd:
 
 		m := NewManager(
 			system,
-			&helmConfiguratorMock{configureFunc: func(c *image.Configuration, rm *resolver.ResolvedManifest, bc *butane.Config) ([]string, error) {
+			WithHelm(&helmConfiguratorMock{configureFunc: func(c *image.Configuration, rm *resolver.ResolvedManifest, bc *butane.Config) ([]string, error) {
 				helmPath := filepath.Join(output.OverlaysDir(), image.HelmPath())
 				if err := vfs.MkdirAll(fs, helmPath, vfs.DirPerm); err != nil {
 					return nil, err
@@ -273,7 +274,7 @@ passwd:
 					}
 				}
 				return files, nil
-			}},
+			}}),
 			WithManifestResolver(&resolverMock{resolveFunc: func(uri string) (*resolver.ResolvedManifest, error) {
 				if uri == activeConfig.Release.ManifestURI {
 					return activeReleaseManifest, nil
@@ -308,6 +309,35 @@ passwd:
 		Expect(err).ToNot(HaveOccurred())
 		_, err = fs.Stat(filepath.Join(output.OverlaysDir(), image.ExtensionsPath(), "remote-foo-image"))
 		Expect(err).ToNot(HaveOccurred())
+
+		digest, err := fs.ReadFile(filepath.Join(output.OverlaysDir(), image.ReleaseDigestPath()))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(string(digest)).To(Equal("sha512:abc\n"))
+	})
+
+	It("Writes no image artifacts with --config-only", func() {
+		m := NewManager(
+			system,
+			WithConfigMode(ModeExternalConfigOnly),
+			WithHelm(&helmConfiguratorMock{configureFunc: defaultHelmFunc}),
+			WithManifestResolver(&resolverMock{resolveFunc: func(string) (*resolver.ResolvedManifest, error) {
+				return activeReleaseManifest, nil
+			}}),
+			WithDownloader(&downloaderMock{
+				fileFunc: func(context.Context, vfs.FS, string, string) error {
+					Fail("downloads no extension")
+					return nil
+				}}),
+			WithUnpackFunc(func(context.Context, string, string) error {
+				Fail("unpacks no Kubernetes artifacts")
+				return nil
+			}),
+		)
+
+		_, err := m.ConfigureComponents(context.Background(), activeConfig, output)
+		Expect(err).ToNot(HaveOccurred())
+
+		Expect(vfs.Exists(fs, filepath.Join(output.OverlaysDir(), image.ReleaseDigestPath()))).To(BeFalse())
 	})
 
 	It("Fails to configure when elemental version in core platform is not supported", func() {
@@ -316,7 +346,7 @@ passwd:
 		activeReleaseManifest.CorePlatform.Metadata.Elemental.Version = "3.1"
 		m := NewManager(
 			system,
-			&helmConfiguratorMock{configureFunc: defaultHelmFunc},
+			WithHelm(&helmConfiguratorMock{configureFunc: defaultHelmFunc}),
 			WithManifestResolver(&resolverMock{resolveFunc: func(uri string) (*resolver.ResolvedManifest, error) {
 				if uri == activeConfig.Release.ManifestURI {
 					return activeReleaseManifest, nil
@@ -336,7 +366,7 @@ passwd:
 		By("Using default manifest resolver")
 		m := NewManager(
 			system,
-			&helmConfiguratorMock{configureFunc: defaultHelmFunc},
+			WithHelm(&helmConfiguratorMock{configureFunc: defaultHelmFunc}),
 		)
 		conf := &image.Configuration{
 			Release: release.Release{
@@ -352,7 +382,7 @@ passwd:
 		By("Using custom manifest resolver")
 		m = NewManager(
 			system,
-			&helmConfiguratorMock{configureFunc: defaultHelmFunc},
+			WithHelm(&helmConfiguratorMock{configureFunc: defaultHelmFunc}),
 			WithManifestResolver(&resolverMock{resolveFunc: func(uri string) (*resolver.ResolvedManifest, error) {
 				return nil, fmt.Errorf("unable to resolve manifest")
 			}}),
@@ -372,7 +402,7 @@ passwd:
 	It("Fails to configure network", func() {
 		m := NewManager(
 			system,
-			&helmConfiguratorMock{configureFunc: defaultHelmFunc},
+			WithHelm(&helmConfiguratorMock{configureFunc: defaultHelmFunc}),
 			WithManifestResolver(&resolverMock{resolveFunc: defaultResolveFunc}),
 		)
 		conf := &image.Configuration{
@@ -391,9 +421,9 @@ passwd:
 		By("Failing helm configuration")
 		m := NewManager(
 			system,
-			&helmConfiguratorMock{configureFunc: func(c *image.Configuration, rm *resolver.ResolvedManifest, _ *butane.Config) ([]string, error) {
+			WithHelm(&helmConfiguratorMock{configureFunc: func(c *image.Configuration, rm *resolver.ResolvedManifest, _ *butane.Config) ([]string, error) {
 				return nil, fmt.Errorf("unable to configure helm charts")
-			}},
+			}}),
 			WithManifestResolver(&resolverMock{resolveFunc: defaultResolveFunc}),
 			WithUnpackFunc(func(ctx context.Context, imageRef, destDir string) error {
 				installSh := filepath.Join(destDir, "install.sh")
@@ -432,7 +462,7 @@ passwd:
 		By("Failing to setup remote Kubernetes manifests")
 		m = NewManager(
 			system,
-			&helmConfiguratorMock{configureFunc: defaultHelmFunc},
+			WithHelm(&helmConfiguratorMock{configureFunc: defaultHelmFunc}),
 			WithManifestResolver(&resolverMock{resolveFunc: defaultResolveFunc}),
 			WithDownloader(&downloaderMock{
 				urlBodyFunc: func(ctx context.Context, url string) (io.ReadCloser, error) {
@@ -462,7 +492,7 @@ passwd:
 
 		m := NewManager(
 			system,
-			&helmConfiguratorMock{configureFunc: defaultHelmFunc},
+			WithHelm(&helmConfiguratorMock{configureFunc: defaultHelmFunc}),
 			WithManifestResolver(&resolverMock{resolveFunc: defaultResolveFunc}),
 		)
 
@@ -480,7 +510,7 @@ passwd:
 	It("Fails to configure systemd extensions", func() {
 		m := NewManager(
 			system,
-			&helmConfiguratorMock{configureFunc: defaultHelmFunc},
+			WithHelm(&helmConfiguratorMock{configureFunc: defaultHelmFunc}),
 			WithManifestResolver(&resolverMock{resolveFunc: defaultResolveFunc}),
 		)
 

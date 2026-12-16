@@ -51,15 +51,14 @@ var _ = Describe("Schema", func() {
 		Expect(schemaVersion).To(Equal(config.SchemaV0))
 	})
 
-	It("Fails to load schema from missing file", func() {
+	It("Uses the latest schema if install.yaml is missing", func() {
 		fs, cleanup, err := sysmock.TestFS(map[string]any{})
 		Expect(err).ToNot(HaveOccurred())
 		defer cleanup()
 
-		Expect(err).ToNot(HaveOccurred())
 		schemaVersion, err := config.LoadSchemaVersion(fs, "/missing-config")
-		Expect(err).To(HaveOccurred())
-		Expect(schemaVersion).To(BeEmpty())
+		Expect(err).ToNot(HaveOccurred())
+		Expect(schemaVersion).To(Equal(config.SchemaLatest))
 	})
 
 	It("Fails to load an unknown schema version", func() {

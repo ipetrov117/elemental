@@ -28,6 +28,7 @@ import (
 	"github.com/suse/elemental/v3/pkg/cache"
 	"github.com/suse/elemental/v3/pkg/extractor"
 	"github.com/suse/elemental/v3/pkg/hauler"
+	"github.com/suse/elemental/v3/pkg/helm"
 	"github.com/suse/elemental/v3/pkg/http"
 	"github.com/suse/elemental/v3/pkg/manifest/resolver"
 	"github.com/suse/elemental/v3/pkg/manifest/source"
@@ -61,11 +62,11 @@ type imageStore interface {
 }
 
 type Manager struct {
-	system *sys.System
-	local  bool
-	cache  *cache.Cache
-	airgap bool
-
+	system      *sys.System
+	local       bool
+	cache       *cache.Cache
+	airgap      bool
+	mode        ConfigMode
 	rmResolver  releaseManifestResolver
 	downloader  downloader
 	unpackImage unpackFunc
@@ -111,16 +112,41 @@ func WithAirgap(airgap bool) Opts {
 	}
 }
 
+// ConfigMode instructs the config manager regarding how it should handle configurations.
+type ConfigMode int
+
+const (
+	// ModeEmbedded instructs the manager to write the configuration into the image. ALso used for 'split' mode, as the
+	// workflow is the same.
+	ModeEmbedded ConfigMode = iota
+	// ModeExternal instructs the manager to write the configuration outside of the image.
+	ModeExternal
+	// ModeExternalConfigOnly - same as ModeExternal, but does not download unnecessary artefacts (e.g. systemd extensions, RKE2 image)
+	ModeExternalConfigOnly
+)
+
+// WithConfigMode sets the configuration mode. The default is ModeEmbedded.
+func WithConfigMode(mode ConfigMode) Opts {
+	return func(m *Manager) {
+		m.mode = mode
+	}
+}
+
 func WithImageStore(s imageStore) Opts {
 	return func(m *Manager) {
 		m.imageStore = s
 	}
 }
 
-func NewManager(sys *sys.System, helm helmConfigurator, opts ...Opts) *Manager {
+func WithHelm(h helmConfigurator) Opts {
+	return func(m *Manager) {
+		m.helm = h
+	}
+}
+
+func NewManager(sys *sys.System, opts ...Opts) *Manager {
 	m := &Manager{
 		system: sys,
-		helm:   helm,
 	}
 
 	for _, o := range opts {
@@ -164,6 +190,10 @@ func (m *Manager) downloadFile(ctx context.Context, url, dest string) error {
 // ConfigureComponents configures the components defined in the provided configuration
 // and returns the resolved release manifest from said configuration.
 func (m *Manager) ConfigureComponents(ctx context.Context, conf *image.Configuration, output Output) (rm *resolver.ResolvedManifest, err error) {
+	if m.helm == nil {
+		m.helm = defaultHelmResolver(m.system, output, m.cache, m.airgap)
+	}
+
 	if m.rmResolver == nil {
 		defaultResolver, err := defaultManifestResolver(m.system, output, m.local, m.cache)
 		if err != nil {
@@ -194,9 +224,21 @@ func (m *Manager) ConfigureComponents(ctx context.Context, conf *image.Configura
 		return nil, fmt.Errorf("filtering enabled systemd extensions: %w", err)
 	}
 
-	if len(extensions) != 0 {
-		if err = m.downloadSystemExtensions(ctx, extensions, output); err != nil {
-			return nil, fmt.Errorf("downloading system extensions: %w", err)
+	if m.mode != ModeExternalConfigOnly {
+		if err = writeReleaseDigest(m.system.FS(), output, rm); err != nil {
+			return nil, fmt.Errorf("writing release manifest digest: %w", err)
+		}
+
+		if conf.IsKubernetesEnabled() {
+			if err = m.unpackKubernetesArtifacts(ctx, rm, output); err != nil {
+				return nil, fmt.Errorf("unpacking k8s: %w", err)
+			}
+		}
+
+		if len(extensions) != 0 {
+			if err = m.downloadSystemExtensions(ctx, extensions, output); err != nil {
+				return nil, fmt.Errorf("downloading system extensions: %w", err)
+			}
 		}
 	}
 
@@ -205,6 +247,16 @@ func (m *Manager) ConfigureComponents(ctx context.Context, conf *image.Configura
 	}
 
 	return rm, nil
+}
+
+// writeReleaseDigest writes the digest of the release manifest that the image was customized from.
+func writeReleaseDigest(fs vfs.FS, output Output, rm *resolver.ResolvedManifest) error {
+	path := filepath.Join(output.OverlaysDir(), image.ReleaseDigestPath())
+	if err := vfs.MkdirAll(fs, filepath.Dir(path), vfs.DirPerm); err != nil {
+		return fmt.Errorf("creating directory: %w", err)
+	}
+
+	return fs.WriteFile(path, []byte(rm.Digest.String()+"\n"), vfs.FilePerm)
 }
 
 func defaultManifestResolver(s *sys.System, out Output, local bool, c *cache.Cache) (res *resolver.Resolver, err error) {
@@ -227,5 +279,16 @@ func defaultManifestResolver(s *sys.System, out Output, local bool, c *cache.Cac
 		return nil, fmt.Errorf("initializing OCI release manifest extractor: %w", err)
 	}
 
-	return resolver.New(source.NewReader(extr)), nil
+	return resolver.New(source.NewReader(extr, s.FS())), nil
+}
+
+func defaultHelmResolver(s *sys.System, output Output, c *cache.Cache, airgap bool) *Helm {
+	h := NewHelm(&helm.ValuesResolver{FS: s.FS()}, s.Logger())
+	h.FS = s.FS()
+	h.Puller = helm.NewPuller(s)
+	h.Cache = c
+	h.ChartsDir = output.HelmChartsStoreDir()
+	h.Airgap = airgap
+
+	return h
 }

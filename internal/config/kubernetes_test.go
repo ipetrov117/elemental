@@ -164,7 +164,7 @@ var _ = Describe("Kubernetes", func() {
 
 			m := NewManager(
 				system,
-				helmMock,
+				WithHelm(helmMock),
 				WithDownloader(&downloaderMock{}),
 				WithUnpackFunc(defaultUnpack),
 			)
@@ -181,7 +181,7 @@ var _ = Describe("Kubernetes", func() {
 				},
 			}
 
-			err := m.configureKubernetes(context.Background(), conf, defaultManifest, output, config)
+			_, _, err := m.configureKubernetes(context.Background(), conf, defaultManifest, output)
 			Expect(err).To(HaveOccurred())
 			Expect(err).To(MatchError("configuring helm charts: helm error"))
 		})
@@ -195,7 +195,7 @@ var _ = Describe("Kubernetes", func() {
 
 			m := NewManager(
 				system,
-				helmMock,
+				WithHelm(helmMock),
 				WithDownloader(&downloaderMock{}),
 				WithUnpackFunc(defaultUnpack),
 			)
@@ -218,7 +218,11 @@ var _ = Describe("Kubernetes", func() {
 				},
 			}
 
-			Expect(m.configureKubernetes(context.Background(), conf, defaultManifest, output, config)).To(Succeed())
+			shared, roleSpecific, err := m.configureKubernetes(context.Background(), conf, defaultManifest, output)
+			Expect(err).ToNot(HaveOccurred())
+			for _, c := range []kubernetesCfg{shared, roleSpecific[roleInit], roleSpecific[roleServer], roleSpecific[roleAgent]} {
+				c.applyTo(config)
+			}
 
 			// Verify deployment script contents
 			data := findFileContentsInConfig(config, filepath.Join("/", image.KubernetesPath(), k8sResDeployScriptName))
@@ -245,7 +249,7 @@ var _ = Describe("Kubernetes", func() {
 
 			BeforeEach(func() {
 				manifestsDir = GinkgoT().TempDir()
-				m = NewManager(system, nil, WithDownloader(&downloaderMock{}), WithUnpackFunc(defaultUnpack))
+				m = NewManager(system, WithDownloader(&downloaderMock{}), WithUnpackFunc(defaultUnpack))
 			})
 
 			It("Places HelmChartConfig manifests in the RKE2 server manifests directory", func() {
@@ -262,7 +266,11 @@ var _ = Describe("Kubernetes", func() {
 					},
 				}
 
-				Expect(m.configureKubernetes(context.Background(), conf, defaultManifest, output, config)).To(Succeed())
+				shared, roleSpecific, err := m.configureKubernetes(context.Background(), conf, defaultManifest, output)
+				Expect(err).ToNot(HaveOccurred())
+				for _, c := range []kubernetesCfg{shared, roleSpecific[roleInit], roleSpecific[roleServer], roleSpecific[roleAgent]} {
+					c.applyTo(config)
+				}
 
 				data := findFileContentsInConfig(config, filepath.Join("/", image.RKE2ServerManifestsPath(), "elemental-ingress-config.yaml"))
 				Expect(data).NotTo(BeNil())
@@ -285,7 +293,7 @@ var _ = Describe("Kubernetes", func() {
 						Kubernetes: kubernetes.Kubernetes{LocalManifests: []string{path}},
 					}
 
-					err := m.configureKubernetes(context.Background(), conf, defaultManifest, output, config)
+					_, _, err := m.configureKubernetes(context.Background(), conf, defaultManifest, output)
 					Expect(err).To(HaveOccurred())
 					Expect(err.Error()).To(ContainSubstring(fmt.Sprintf("local manifest %q: %s", path, expectedErr)))
 				},
@@ -296,7 +304,7 @@ var _ = Describe("Kubernetes", func() {
 			)
 
 			It("Rejects empty remote manifests", func() {
-				m = NewManager(system, nil, WithDownloader(&downloaderMock{
+				m = NewManager(system, WithDownloader(&downloaderMock{
 					urlBodyFunc: func(context.Context, string) (io.ReadCloser, error) { return rcloser{}, nil },
 				}), WithUnpackFunc(defaultUnpack))
 
@@ -304,7 +312,7 @@ var _ = Describe("Kubernetes", func() {
 					Kubernetes: kubernetes.Kubernetes{RemoteManifests: []string{"https://example.com/empty.yaml"}},
 				}
 
-				err := m.configureKubernetes(context.Background(), conf, defaultManifest, output, config)
+				_, _, err := m.configureKubernetes(context.Background(), conf, defaultManifest, output)
 				Expect(err).To(MatchError(ContainSubstring(`remote manifest "https://example.com/empty.yaml": no Kubernetes resources found`)))
 			})
 		})
@@ -312,7 +320,6 @@ var _ = Describe("Kubernetes", func() {
 		It("Succeeds to configure RKE2 without additional resources", func() {
 			m := NewManager(
 				system,
-				nil,
 				WithDownloader(&downloaderMock{}),
 				WithUnpackFunc(defaultUnpack),
 			)
@@ -325,7 +332,11 @@ var _ = Describe("Kubernetes", func() {
 				},
 			}
 
-			Expect(m.configureKubernetes(context.Background(), conf, defaultManifest, output, config)).To(Succeed())
+			shared, roleSpecific, err := m.configureKubernetes(context.Background(), conf, defaultManifest, output)
+			Expect(err).ToNot(HaveOccurred())
+			for _, c := range []kubernetesCfg{shared, roleSpecific[roleInit], roleSpecific[roleServer], roleSpecific[roleAgent]} {
+				c.applyTo(config)
+			}
 
 			Expect(findFileContentsInConfig(config, filepath.Join("/", image.KubernetesPath(), k8sConfDeployScriptName))).NotTo(BeNil())
 		})
@@ -340,12 +351,16 @@ var _ = Describe("Kubernetes", func() {
 
 				m := NewManager(
 					system,
-					defaultHelm,
+					WithHelm(defaultHelm),
 					WithDownloader(&downloaderMock{}),
 					WithUnpackFunc(defaultUnpack),
 				)
 
-				Expect(m.configureKubernetes(context.Background(), &image.Configuration{}, defaultManifest, output, config)).To(Succeed())
+				shared, roleSpecific, err := m.configureKubernetes(context.Background(), &image.Configuration{}, defaultManifest, output)
+				Expect(err).ToNot(HaveOccurred())
+				for _, c := range []kubernetesCfg{shared, roleSpecific[roleInit], roleSpecific[roleServer], roleSpecific[roleAgent]} {
+					c.applyTo(config)
+				}
 
 				var unit *string
 				for _, u := range config.Systemd.Units {
@@ -373,14 +388,18 @@ var _ = Describe("Kubernetes", func() {
 		It("Defaults to a server init node for a single-node cluster with no declared nodes", func() {
 			m := NewManager(
 				system,
-				defaultHelm,
+				WithHelm(defaultHelm),
 				WithDownloader(&downloaderMock{}),
 				WithUnpackFunc(defaultUnpack),
 			)
 
 			conf := &image.Configuration{Kubernetes: kubernetes.Kubernetes{}}
 
-			Expect(m.configureKubernetes(context.Background(), conf, defaultManifest, output, config)).To(Succeed())
+			shared, roleSpecific, err := m.configureKubernetes(context.Background(), conf, defaultManifest, output)
+			Expect(err).ToNot(HaveOccurred())
+			for _, c := range []kubernetesCfg{shared, roleSpecific[roleInit], roleSpecific[roleServer], roleSpecific[roleAgent]} {
+				c.applyTo(config)
+			}
 
 			data := findFileContentsInConfig(config, filepath.Join("/", image.KubernetesPath(), k8sConfDeployScriptName))
 			Expect(data).NotTo(BeNil())
@@ -402,7 +421,7 @@ var _ = Describe("Kubernetes", func() {
 		It("Uses server init config for a single explicitly configured server node", func() {
 			m := NewManager(
 				system,
-				defaultHelm,
+				WithHelm(defaultHelm),
 				WithDownloader(&downloaderMock{}),
 				WithUnpackFunc(defaultUnpack),
 			)
@@ -415,7 +434,11 @@ var _ = Describe("Kubernetes", func() {
 				},
 			}
 
-			Expect(m.configureKubernetes(context.Background(), conf, defaultManifest, output, config)).To(Succeed())
+			shared, roleSpecific, err := m.configureKubernetes(context.Background(), conf, defaultManifest, output)
+			Expect(err).ToNot(HaveOccurred())
+			for _, c := range []kubernetesCfg{shared, roleSpecific[roleInit], roleSpecific[roleServer], roleSpecific[roleAgent]} {
+				c.applyTo(config)
+			}
 
 			data := findFileContentsInConfig(config, filepath.Join("/", image.KubernetesPath(), k8sConfDeployScriptName))
 			Expect(data).NotTo(BeNil())
@@ -433,7 +456,7 @@ var _ = Describe("Kubernetes", func() {
 		It("Fails when there is no server in the static node configuration", func() {
 			m := NewManager(
 				system,
-				defaultHelm,
+				WithHelm(defaultHelm),
 				WithDownloader(&downloaderMock{}),
 				WithUnpackFunc(defaultUnpack),
 			)
@@ -446,7 +469,7 @@ var _ = Describe("Kubernetes", func() {
 				},
 			}
 
-			err := m.configureKubernetes(context.Background(), conf, defaultManifest, output, config)
+			_, _, err := m.configureKubernetes(context.Background(), conf, defaultManifest, output)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring(`could not find suitable init node from node list: [{Hostname:node01 Type:agent Init:false}]`))
 		})
@@ -467,7 +490,7 @@ var _ = Describe("Kubernetes", func() {
 
 			m := NewManager(
 				system,
-				helmMock,
+				WithHelm(helmMock),
 				WithDownloader(&downloaderMock{}),
 				WithUnpackFunc(defaultUnpack),
 			)
@@ -517,7 +540,11 @@ var _ = Describe("Kubernetes", func() {
 				},
 			}
 
-			Expect(m.configureKubernetes(context.Background(), conf, defaultManifest, output, config)).To(Succeed())
+			shared, roleSpecific, err := m.configureKubernetes(context.Background(), conf, defaultManifest, output)
+			Expect(err).ToNot(HaveOccurred())
+			for _, c := range []kubernetesCfg{shared, roleSpecific[roleInit], roleSpecific[roleServer], roleSpecific[roleAgent]} {
+				c.applyTo(config)
+			}
 
 			// Verify deployment script contents
 			data := findFileContentsInConfig(config, filepath.Join("/", image.KubernetesPath(), k8sResDeployScriptName))
@@ -611,7 +638,7 @@ data:
 				Kubernetes: kubernetes.Kubernetes{Config: kubernetes.Config{ServerFilePath: serverConfig}},
 			}
 
-			manager = NewManager(system, nil)
+			manager = NewManager(system)
 		})
 
 		It("Selects the core and the configured CNI images", func() {
@@ -647,7 +674,7 @@ data:
 		It("Fails when the lists are for another architecture", func() {
 			armSystem, err := system.ForPlatform("linux/arm64")
 			Expect(err).ToNot(HaveOccurred())
-			manager = NewManager(armSystem, nil)
+			manager = NewManager(armSystem)
 
 			_, err = manager.kubernetesImages(rm, conf, output)
 			Expect(err).To(MatchError(`kubernetes image set "core" is not shipped by registry.example.com/rke2:1.35_1.0: rke2-images-core.linux-arm64.txt not found, available: `))

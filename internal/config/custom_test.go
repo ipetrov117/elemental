@@ -58,7 +58,7 @@ var _ = Describe("Custom", func() {
 		)
 		Expect(err).ToNot(HaveOccurred())
 
-		m = NewManager(system, nil)
+		m = NewManager(system)
 	})
 
 	AfterEach(func() {
@@ -79,7 +79,7 @@ var _ = Describe("Custom", func() {
 		sys, err := sys.NewSystem(sys.WithFS(tfs), sys.WithLogger(log.New(log.WithDiscardAll())))
 		Expect(err).NotTo(HaveOccurred())
 
-		manager := NewManager(sys, nil)
+		manager := NewManager(sys)
 
 		conf := &image.Configuration{
 			Custom: image.Custom{

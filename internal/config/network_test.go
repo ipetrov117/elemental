@@ -59,7 +59,7 @@ var _ = Describe("Network", func() {
 		)
 		Expect(err).ToNot(HaveOccurred())
 
-		m = NewManager(system, nil)
+		m = NewManager(system)
 	})
 
 	AfterEach(func() {
