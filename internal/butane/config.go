@@ -116,14 +116,30 @@ func WriteIgnitionFile(s *sys.System, butane any, ignitionFile string) error {
 	return nil
 }
 
+// TranslateOpt customizes the translation of a butane configuration to ignition.
+type TranslateOpt func(*common.TranslateBytesOptions)
+
+// WithoutAutoCompression stops Butane from compressing the contents of inline resources,
+// e.g. for configurations that are compressed as a whole later on.
+func WithoutAutoCompression() TranslateOpt {
+	return func(o *common.TranslateBytesOptions) {
+		o.NoResourceAutoCompression = true
+	}
+}
+
 // TranslateBytes translates the given butane configuration to ignition bytes
-func TranslateBytes(s *sys.System, butane any) ([]byte, error) {
+func TranslateBytes(s *sys.System, butane any, opts ...TranslateOpt) ([]byte, error) {
 	butaneBytes, err := yaml.Marshal(butane)
 	if err != nil {
 		return nil, fmt.Errorf("failed marshalling butane configuration: %w", err)
 	}
 
-	ignitionBytes, report, err := config.TranslateBytes(butaneBytes, common.TranslateBytesOptions{Pretty: true})
+	translateOpts := common.TranslateBytesOptions{Pretty: true}
+	for _, o := range opts {
+		o(&translateOpts)
+	}
+
+	ignitionBytes, report, err := config.TranslateBytes(butaneBytes, translateOpts)
 	if err != nil {
 		return nil, fmt.Errorf("failed translating Butane config: %w\nReport: %v", err, report)
 	}

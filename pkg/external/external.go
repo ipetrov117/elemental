@@ -46,8 +46,9 @@ type Ignition struct {
 type Opt func(*options)
 
 type options struct {
-	system *sys.System
-	cache  *cache.Cache
+	system            *sys.System
+	cache             *cache.Cache
+	noFileCompression bool
 }
 
 func newOptions(opts ...Opt) (options, error) {
@@ -83,6 +84,14 @@ func WithCache(c *cache.Cache) Opt {
 	}
 }
 
+// WithoutFileCompression writes the file contents uncompressed, for consumers that compress
+// each Ignition configuration as a whole (e.g. into cloud user data).
+func WithoutFileCompression() Opt {
+	return func(o *options) {
+		o.noFileCompression = true
+	}
+}
+
 // GenerateIgnition generates an ignition config based on the provided configuration directory.
 func GenerateIgnition(ctx context.Context, configDir string, opts ...Opt) (*Ignition, error) {
 	o, err := newOptions(opts...)
@@ -102,7 +111,12 @@ func GenerateIgnition(ctx context.Context, configDir string, opts ...Opt) (*Igni
 	}
 	defer func() { _ = output.Cleanup(s.FS()) }()
 
-	m := config.NewManager(s, config.WithCache(o.cache), config.WithConfigMode(config.ModeExternalConfigOnly))
+	managerOpts := []config.Opts{config.WithCache(o.cache), config.WithConfigMode(config.ModeExternalConfigOnly)}
+	if o.noFileCompression {
+		managerOpts = append(managerOpts, config.WithoutFileCompression())
+	}
+
+	m := config.NewManager(s, managerOpts...)
 	if _, err = m.ConfigureComponents(ctx, conf, output); err != nil {
 		return nil, fmt.Errorf("generating external configuration: %w", err)
 	}

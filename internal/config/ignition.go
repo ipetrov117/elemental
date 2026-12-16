@@ -304,7 +304,7 @@ func (m *Manager) compactUserIgnition(butaneConfig map[string]any) (string, erro
 		return "", nil
 	}
 
-	data, err := butane.TranslateBytes(m.system, butaneConfig)
+	data, err := butane.TranslateBytes(m.system, butaneConfig, m.externalTranslateOpts()...)
 	if err != nil {
 		return "", fmt.Errorf("failed translating butane configuration: %w", err)
 	}
@@ -317,13 +317,22 @@ func (m *Manager) compactUserIgnition(butaneConfig map[string]any) (string, erro
 	return compact.String(), nil
 }
 
+// externalTranslateOpts returns the options to translate external Ignition configurations with.
+func (m *Manager) externalTranslateOpts() []butane.TranslateOpt {
+	if m.noFileCompression {
+		return []butane.TranslateOpt{butane.WithoutAutoCompression()}
+	}
+
+	return nil
+}
+
 // writeIgnition writes the provided configuration as compact Ignition JSON under the specified
 // <dir>/<name> and its SHA-512 hash to '<name>.sha512'. Lastly it logs the sizes of the produced
 // JSON files so that user can easily compare them against their provider's user-data limits.
 func (m *Manager) writeIgnition(dir, name string, c butane.Config) error {
 	path := filepath.Join(dir, name)
 
-	data, err := butane.TranslateBytes(m.system, c)
+	data, err := butane.TranslateBytes(m.system, c, m.externalTranslateOpts()...)
 	if err != nil {
 		return fmt.Errorf("translating to ignition bytes: %w", err)
 	}

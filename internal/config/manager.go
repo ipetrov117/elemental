@@ -62,16 +62,17 @@ type imageStore interface {
 }
 
 type Manager struct {
-	system      *sys.System
-	local       bool
-	cache       *cache.Cache
-	airgap      bool
-	mode        ConfigMode
-	rmResolver  releaseManifestResolver
-	downloader  downloader
-	unpackImage unpackFunc
-	helm        helmConfigurator
-	imageStore  imageStore
+	system            *sys.System
+	local             bool
+	cache             *cache.Cache
+	airgap            bool
+	mode              ConfigMode
+	rmResolver        releaseManifestResolver
+	downloader        downloader
+	unpackImage       unpackFunc
+	helm              helmConfigurator
+	imageStore        imageStore
+	noFileCompression bool
 }
 
 type Opts func(m *Manager)
@@ -125,10 +126,15 @@ const (
 	ModeExternalConfigOnly
 )
 
-// WithConfigMode sets the configuration mode. The default is ModeEmbedded.
 func WithConfigMode(mode ConfigMode) Opts {
 	return func(m *Manager) {
 		m.mode = mode
+	}
+}
+
+func WithoutFileCompression() Opts {
+	return func(m *Manager) {
+		m.noFileCompression = true
 	}
 }
 
